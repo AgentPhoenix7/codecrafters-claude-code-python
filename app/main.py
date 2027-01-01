@@ -1,22 +1,44 @@
 import argparse
 import json
 import os
-import sys
 
 from openai import OpenAI
 from openai.types.chat import (
+    ChatCompletionAssistantMessageParam,
     ChatCompletionFunctionToolParam,
+    ChatCompletionMessageFunctionToolCallParam,
+    ChatCompletionMessageParam,
+    ChatCompletionToolMessageParam,
     ChatCompletionToolUnionParam,
     ChatCompletionUserMessageParam,
 )
 
-# CodeCrafters sets OPENROUTER_API_KEY and OPENROUTER_BASE_URL when it runs your tests.
-# To run your program locally, set OPENROUTER_API_KEY to your own OpenRouter key.
 API_KEY = os.getenv("OPENROUTER_API_KEY")
 BASE_URL = os.getenv("OPENROUTER_BASE_URL", default="https://openrouter.ai/api/v1")
 
-# CodeCrafters sets OPENROUTER_MODEL to anthropic/claude-haiku-4.5 when it runs your tests. Locally, you can set it to any model.
 MODEL = os.getenv("OPENROUTER_MODEL", default="anthropic/claude-haiku-4.5")
+
+
+def execute_tool(name: str, arguments: str) -> str:
+    try:
+        tool_args = json.loads(arguments)
+    except json.JSONDecodeError as e:
+        return f"Error: invalid JSON arguments: {e}"
+
+    if not isinstance(tool_args, dict):
+        return "Error: tool arguments must be a JSON object"
+
+    if name == "Read":
+        file_path = tool_args.get("file_path")
+        if not isinstance(file_path, str):
+            return "Error: missing or invalid 'file_path' argument"
+        try:
+            with open(file_path) as f:
+                return f.read()
+        except (OSError, UnicodeDecodeError) as e:
+            return f"Error reading '{file_path}': {e}"
+
+    return f"Error: unknown tool '{name}'"
 
 
 def main():
@@ -25,13 +47,15 @@ def main():
     args = p.parse_args()
 
     if not API_KEY:
-        raise RuntimeError("OPENROUTER_API_KEY is not set. CodeCrafters sets it when you run `codecrafters test` or `codecrafters submit`. To run your program directly, set it to your own OpenRouter key.")
+        raise RuntimeError(
+            "OPENROUTER_API_KEY is not set. CodeCrafters sets it when you run `codecrafters test` or `codecrafters submit`. To run your program directly, set it to your own OpenRouter key."
+        )
 
     client = OpenAI(api_key=API_KEY, base_url=BASE_URL)
 
     user_message: ChatCompletionUserMessageParam = {"role": "user", "content": args.p}
 
-    messages: list[ChatCompletionUserMessageParam] = [user_message]
+    messages: list[ChatCompletionMessageParam] = [user_message]
 
     read_tool: ChatCompletionFunctionToolParam = {
         "type": "function",
@@ -53,25 +77,61 @@ def main():
 
     tools: list[ChatCompletionToolUnionParam] = [read_tool]
 
-    chat = client.chat.completions.create(
-        model=MODEL,
-        messages=messages,
-        tools=tools,
-    )
+    while True:
+        chat = client.chat.completions.create(
+            model=MODEL,
+            messages=messages,
+            tools=tools,
+        )
 
-    if not chat.choices or len(chat.choices) == 0:
-        raise RuntimeError("no choices in response")
+        if not chat.choices:
+            raise RuntimeError("no choices in response")
 
-    message = chat.choices[0].message
+        message = chat.choices[0].message
 
-    if message.tool_calls:
-        tool_call = message.tool_calls[0]
-        if tool_call.type == "function" and tool_call.function.name == "Read":
-            tool_args = json.loads(tool_call.function.arguments)
-            with open(tool_args["file_path"]) as f:
-                sys.stdout.write(f.read())
-    elif message.content:
-        print(message.content)
+        # No tool calls (None or []) -> final response
+        if not message.tool_calls:
+            if message.content:
+                print(message.content)
+            break
+
+        assistant_tool_calls: list[ChatCompletionMessageFunctionToolCallParam] = []
+        tool_messages: list[ChatCompletionToolMessageParam] = []
+
+        for tool_call in message.tool_calls:
+            if tool_call.type != "function":
+                continue
+
+            assistant_tool_calls.append(
+                {
+                    "id": tool_call.id,
+                    "type": "function",
+                    "function": {
+                        "name": tool_call.function.name,
+                        "arguments": tool_call.function.arguments,
+                    },
+                }
+            )
+
+            result = execute_tool(
+                tool_call.function.name,
+                tool_call.function.arguments,
+            )
+            tool_messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": tool_call.id,
+                    "content": result,
+                }
+            )
+
+        assistant_message: ChatCompletionAssistantMessageParam = {
+            "role": "assistant",
+            "content": message.content,
+            "tool_calls": assistant_tool_calls,
+        }
+        messages.append(assistant_message)
+        messages.extend(tool_messages)
 
 
 if __name__ == "__main__":
