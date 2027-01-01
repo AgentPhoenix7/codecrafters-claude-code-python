@@ -38,6 +38,23 @@ def execute_tool(name: str, arguments: str) -> str:
         except (OSError, UnicodeDecodeError) as e:
             return f"Error reading '{file_path}': {e}"
 
+    if name == "Write":
+        file_path = tool_args.get("file_path")
+        content = tool_args.get("content")
+        if not isinstance(file_path, str):
+            return "Error: missing or invalid 'file_path' argument"
+        if not isinstance(content, str):
+            return "Error: missing or invalid 'content' argument"
+        try:
+            parent = os.path.dirname(file_path)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            with open(file_path, "w") as f:
+                f.write(content)
+            return f"Successfully wrote to '{file_path}'"
+        except (OSError, UnicodeEncodeError) as e:
+            return f"Error writing '{file_path}: {e}'"
+
     return f"Error: unknown tool '{name}'"
 
 
@@ -75,7 +92,29 @@ def main():
         },
     }
 
-    tools: list[ChatCompletionToolUnionParam] = [read_tool]
+    write_tool: ChatCompletionFunctionToolParam = {
+        "type": "function",
+        "function": {
+            "name": "Write",
+            "description": "Write content to a file",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "file_path": {
+                        "type": "string",
+                        "description": "The path of the file to write to",
+                    },
+                    "content": {
+                        "type": "string",
+                        "description": "The content to write to the file",
+                    },
+                },
+                "required": ["file_path", "content"],
+            },
+        },
+    }
+
+    tools: list[ChatCompletionToolUnionParam] = [read_tool, write_tool]
 
     while True:
         chat = client.chat.completions.create(
