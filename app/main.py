@@ -1,8 +1,14 @@
 import argparse
+import json
 import os
 import sys
 
 from openai import OpenAI
+from openai.types.chat import (
+    ChatCompletionFunctionToolParam,
+    ChatCompletionToolUnionParam,
+    ChatCompletionUserMessageParam,
+)
 
 # CodeCrafters sets OPENROUTER_API_KEY and OPENROUTER_BASE_URL when it runs your tests.
 # To run your program locally, set OPENROUTER_API_KEY to your own OpenRouter key.
@@ -23,38 +29,49 @@ def main():
 
     client = OpenAI(api_key=API_KEY, base_url=BASE_URL)
 
-    chat = client.chat.completions.create(
-        model=MODEL,
-        messages=[{"role": "user", "content": args.p}],
-        tools=[
-            {
-                "type": "function",
-                "function": {
-                    "name": "Read",
-                    "description": "Read and return the contents of a file",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "file_path": {
-                                "type": "string",
-                                "description": "The path to the file to read",
-                            },
-                        },
-                        "required": ["file_path"],
+    user_message: ChatCompletionUserMessageParam = {"role": "user", "content": args.p}
+
+    messages: list[ChatCompletionUserMessageParam] = [user_message]
+
+    read_tool: ChatCompletionFunctionToolParam = {
+        "type": "function",
+        "function": {
+            "name": "Read",
+            "description": "Read and return the contents of a file",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "file_path": {
+                        "type": "string",
+                        "description": "The path to the file to read",
                     },
                 },
-            }
-        ],
+                "required": ["file_path"],
+            },
+        },
+    }
+
+    tools: list[ChatCompletionToolUnionParam] = [read_tool]
+
+    chat = client.chat.completions.create(
+        model=MODEL,
+        messages=messages,
+        tools=tools,
     )
 
     if not chat.choices or len(chat.choices) == 0:
         raise RuntimeError("no choices in response")
 
-    # You can use print statements as follows for debugging, they'll be visible when running tests.
-    print("Logs from your program will appear here!", file=sys.stderr)
+    message = chat.choices[0].message
 
-    # TODO: Uncomment the following line to pass the first stage
-    print(chat.choices[0].message.content)
+    if message.tool_calls:
+        tool_call = message.tool_calls[0]
+        if tool_call.type == "function" and tool_call.function.name == "Read":
+            tool_args = json.loads(tool_call.function.arguments)
+            with open(tool_args["file_path"]) as f:
+                sys.stdout.write(f.read())
+    elif message.content:
+        print(message.content)
 
 
 if __name__ == "__main__":
